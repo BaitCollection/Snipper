@@ -50,6 +50,14 @@ Right-click the tray icon:
 - **Hotkey:** press the combo you want, then click **Save** (or press Enter). The **Print Screen** button restores the default. If you pick a single ordinary key (a letter or digit), it will stop working in other apps, and Snipper warns you about this.
 - **Мова / Language:** switch between Ukrainian and English. By default, Snipper follows your Windows display language.
 
+### Over Task Manager, admin windows and games
+
+Windows doesn't let a regular app see the hotkey or appear on top of apps running as administrator (Task Manager, regedit, an admin console, many games with anti-cheat). To fix this, right-click the tray icon and turn on **Admin mode (works over Task Manager and games)**. Windows asks for permission (UAC) once; after that Snipper always starts with admin rights without asking, through a "Snipper" task in Task Scheduler. Use the same menu item to turn it off. If you move the program folder, turn the mode on again.
+
+- **Fullscreen games:** if the screenshot comes out black, switch the game to borderless / windowed fullscreen.
+- **Can't be captured:** the UAC prompt (secure desktop) and games whose anti-cheat blocks screen capture.
+- **Something isn't working?** Right-click the tray icon and choose **Diagnostic log** to open `snipper.log`, and send it to the developer.
+
 ### Print Screen still opens the Windows Snipping Tool?
 
 Snipper intercepts Print Screen itself. If the Snipping Tool still pops up, go to **Settings → Accessibility → Keyboard** and turn off **Use the Print screen key to open screen capture**. Ctrl+Shift+S always works as a fallback.
@@ -115,6 +123,12 @@ Upgrading from the old **Screenshoter**? Just build and run Snipper. It moves yo
 
 - **Гаряча клавіша:** натисніть потрібне поєднання, потім **Зберегти** (або Enter). Кнопка **Print Screen** повертає стандартну. Якщо обрати одну звичайну клавішу (літеру чи цифру), вона перестане працювати в інших програмах, і Snipper про це попередить.
 - **Мова / Language:** перемикання між українською та англійською. За замовчуванням Snipper бере мову Windows.
+
+**Поверх диспетчера задач, вікон адміністратора та ігор.** Windows не дає звичайній програмі бачити гарячу клавішу й з'являтися поверх програм, запущених від імені адміністратора (диспетчер задач, regedit, консоль адміністратора, багато ігор з античитом). Щоб це виправити, клацніть ПКМ по значку в треї й увімкніть **«Режим адміністратора»**. Windows один раз спитає дозвіл (UAC), далі Snipper завжди запускатиметься з правами адміністратора без запиту, через завдання «Snipper» у Планувальнику завдань. Вимкнути можна тим самим пунктом меню. Якщо перенесете папку з програмою, увімкніть режим ще раз.
+
+- **Повноекранні ігри:** якщо знімок виходить чорним, переведіть гру в режим «вікно без рамки» (Borderless / Windowed Fullscreen).
+- **Не знімається:** екран запиту UAC (захищений робочий стіл) та ігри, античит яких блокує захоплення.
+- **Щось працює не так?** ПКМ по значку в треї → **«Журнал роботи (для діагностики)»** відкриє файл `snipper.log`, надішліть його розробнику.
 
 Якщо Print Screen усе одно відкриває «Ножиці» Windows, перейдіть у **Параметри → Спеціальні можливості → Клавіатура** і вимкніть **«Використовувати клавішу Print Screen, щоб відкрити засіб записування екрана»**. Ctrl+Shift+S працює завжди.
 

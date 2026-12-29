@@ -18,7 +18,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Snipper")]
 [assembly: System.Reflection.AssemblyProduct("Snipper")]
-[assembly: System.Reflection.AssemblyVersion("2.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.9.1.0")]
 
 namespace Snipper
 {
@@ -44,6 +44,29 @@ namespace Snipper
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("kernel32.dll")] public static extern IntPtr GetModuleHandle(string name);
         [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
+        [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
+        [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG msg);
+        [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG msg);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
+
+        // Bring our window to the front even when another app (e.g. a full-screen game) holds the
+        // foreground: Windows only lets the foreground thread hand it over, so attach to it briefly.
+        public static bool ForceForeground(IntPtr h)
+        {
+            SetForegroundWindow(h);
+            return GetForegroundWindow() == h;
+        }
         public const int WH_KEYBOARD_LL = 13;
         public const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
         public const int WM_HOTKEY = 0x0312;
@@ -233,6 +256,10 @@ namespace Snipper
             }
             set { SetStr("LastRegion", value.X + "," + value.Y + "," + value.Width + "," + value.Height); }
         }
+
+        // admin mode: start elevated through the "Snipper" scheduled task
+        public static bool AdminMode { get { return GetInt("AdminMode", 0) == 1; } set { SetInt("AdminMode", value ? 1 : 0); } }
+        public static string AdminTaskPath { get { return GetStr("AdminTaskPath", ""); } set { SetStr("AdminTaskPath", value); } }
 
         public static string TextFontName { get { return GetStr("TextFont", "Segoe UI"); } set { SetStr("TextFont", value); } }
         public static int TextFontStyle { get { return GetInt("TextFontStyle", (int)FontStyle.Bold); } set { SetInt("TextFontStyle", value); } }
@@ -585,8 +612,14 @@ namespace Snipper
             // 32bppRgb, not Argb: video players / GPU-accelerated windows (Premiere, browsers) often leave
             // garbage in the alpha channel, which turned into transparent "holes" in saved PNGs
             Bitmap ns = new Bitmap(virt.Width, virt.Height, PixelFormat.Format32bppRgb);
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             using (Graphics g = Graphics.FromImage(ns))
-                g.CopyFromScreen(virt.Location, Point.Empty, virt.Size, CopyPixelOperation.SourceCopy);
+            {
+                g.Clear(Color.Black);
+                try { g.CopyFromScreen(virt.Location, Point.Empty, virt.Size, CopyPixelOperation.SourceCopy); }
+                catch (Exception ex) { Log.W("GDI capture failed: " + ex.Message); }
+            }
+            Log.W("capture " + virt.Width + "x" + virt.Height + " " + sw.ElapsedMilliseconds + "ms");
             Bitmap nd = new Bitmap(ns);
             using (Graphics g = Graphics.FromImage(nd))
             using (Brush b = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
@@ -632,7 +665,20 @@ namespace Snipper
             base.OnShown(e);
             Bounds = virt;
             Activate();
-            Native.SetForegroundWindow(Handle);
+            if (!Native.ForceForeground(Handle))
+                Log.W("overlay could not take the foreground (front window: " + ForegroundInfo() + ")");
+        }
+
+        static string ForegroundInfo()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                uint pid;
+                Native.GetWindowThreadProcessId(fg, out pid);
+                using (System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById((int)pid)) return p.ProcessName;
+            }
+            catch { return "?"; }
         }
 
         protected override void Dispose(bool disposing)
@@ -1030,7 +1076,7 @@ namespace Snipper
         void OpenLink(string url)
         {
             if (!IsWebLink(url)) return; // only http/https links are ever opened
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.Trim()) { UseShellExecute = true }); }
+            try { Elevation.Open(url.Trim()); }
             catch (Exception ex) { app.Notify(L.T("Не вдалося відкрити посилання: ", "Couldn't open the link: ") + ex.Message, null); return; }
             Close(); // the overlay would cover the browser otherwise
         }
@@ -1359,7 +1405,7 @@ namespace Snipper
                 Show();
                 Bounds = virt;
                 Activate();
-                Native.SetForegroundWindow(Handle);
+                Native.ForceForeground(Handle);
                 PlaceToolbar();
                 Invalidate();
             };
@@ -3115,11 +3161,16 @@ namespace Snipper
 
     class HotkeyWindow : NativeWindow, IDisposable
     {
+        public const int WM_APP_CAPTURE = 0x8001, WM_APP_RECORD = 0x8002;
         public event EventHandler Pressed;
+        public Action<int, int> Recorded;
         public HotkeyWindow() { CreateHandle(new CreateParams()); }
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == Native.WM_HOTKEY && Pressed != null) Pressed(this, EventArgs.Empty);
+            // WM_HOTKEY and the messages posted by the keyboard-hook thread always arrive here,
+            // on the UI thread — all real work happens on this thread.
+            if ((m.Msg == Native.WM_HOTKEY || m.Msg == WM_APP_CAPTURE) && Pressed != null) Pressed(this, EventArgs.Empty);
+            else if (m.Msg == WM_APP_RECORD && Recorded != null) Recorded(m.WParam.ToInt32(), m.LParam.ToInt32());
             base.WndProc(ref m);
         }
         public void Dispose() { DestroyHandle(); }
@@ -3220,9 +3271,12 @@ namespace Snipper
         readonly ToolStripMenuItem autostartItem;
         CaptureForm active;
         string lastPath;
-        IntPtr hook = IntPtr.Zero;
+        volatile IntPtr hookHandle = IntPtr.Zero;
+        IntPtr hook { get { return hookHandle; } }
+        Thread hookThread;
+        IntPtr hkHandle;
+        uint hookThreadId;
         Native.LowLevelKeyboardProc hookProc; // keep a reference so the GC doesn't collect the delegate
-        readonly SynchronizationContext ui;
         int hotVk, hotMods;
         bool mCtrl, mShift, mAlt, mWin;      // modifier state tracked by the hook itself
         bool swallowUp;                      // also swallow the hotkey's key-up
@@ -3232,7 +3286,6 @@ namespace Snipper
 
         public TrayApp()
         {
-            ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             tray.Icon = MakeIcon();
             tray.Text = "Snipper";
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -3245,6 +3298,15 @@ namespace Snipper
             autostartItem = new ToolStripMenuItem("");
             autostartItem.Click += delegate { Settings.Autostart = !Settings.Autostart; autostartItem.Checked = Settings.Autostart; };
             menu.Items.Add(autostartItem);
+            ToolStripMenuItem logItem = new ToolStripMenuItem("");
+            logItem.Click += delegate
+            {
+                try { if (File.Exists(Log.FilePath)) System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + Log.FilePath + "\""); } catch { }
+            };
+            ToolStripMenuItem adminItem = new ToolStripMenuItem("");
+            adminItem.Click += delegate { ToggleAdminMode(); };
+            menu.Items.Add(adminItem);
+            menu.Items.Add(logItem);
             ToolStripMenuItem langItem = new ToolStripMenuItem("Мова / Language");
             ToolStripMenuItem ukItem = new ToolStripMenuItem("Українська");
             ToolStripMenuItem enItem = new ToolStripMenuItem("English");
@@ -3270,6 +3332,9 @@ namespace Snipper
                 openItem.Text = L.T("Відкрити папку зі скріншотами", "Open screenshots folder");
                 chooseItem.Text = L.T("Вибрати папку для збереження…", "Choose save folder…");
                 autostartItem.Text = L.T("Запускати разом із Windows", "Start with Windows");
+                adminItem.Text = L.T("Режим адміністратора (поверх диспетчера задач та ігор)", "Admin mode (works over Task Manager and games)");
+                adminItem.Checked = Elevation.IsElevated;
+                logItem.Text = L.T("Журнал роботи (для діагностики)", "Diagnostic log");
                 exitItem.Text = L.T("Вихід", "Exit");
                 repeatItem.Text = L.T("Скріншот попередньої зони", "Screenshot of the previous area");
                 repeatItem.Enabled = !Settings.LastRegion.IsEmpty;
@@ -3292,15 +3357,18 @@ namespace Snipper
             tray.Visible = true;
 
             hk.Pressed += delegate { Capture(); };
+            hk.Recorded = delegate (int v, int m) { Action<int, int> rec = Recorder; if (rec != null) rec(v, m); };
+            hkHandle = hk.Handle;
             hotVk = Settings.HotkeyVk;
             hotMods = Settings.HotkeyMods;
 
             // All hotkeys go through a low-level keyboard hook, so Print Screen and system combos
             // (e.g. Win+Shift+S) that Windows would otherwise keep for itself work too.
+            // The hook lives on its own thread with its own message loop. If it shared the UI thread,
+            // any slow moment there (capturing, saving, dialogs) would make Windows silently remove it —
+            // that's when the hotkey "works every other time".
             hookProc = HookCallback;
-            using (System.Diagnostics.Process cur = System.Diagnostics.Process.GetCurrentProcess())
-            using (System.Diagnostics.ProcessModule mod = cur.MainModule)
-                hook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, hookProc, Native.GetModuleHandle(mod.ModuleName), 0);
+            StartHookThread();
 
             // Fallback if the hook could not be installed
             bool fallback = hook == IntPtr.Zero &&
@@ -3312,12 +3380,46 @@ namespace Snipper
                 Settings.Autostart = true;
             }
 
-            if (hook != IntPtr.Zero)
+            if (Program.StartupNote != null)
+                Notify(Program.StartupNote, null);
+            else if (hook != IntPtr.Zero)
                 Notify(L.T("Snipper працює. Скріншот — ", "Snipper is running. Screenshot: ") + Settings.HotkeyName(hotVk, hotMods) + L.T(". Змінити: ПКМ по значку → «Гаряча клавіша».", ". To change it: right-click the tray icon → Hotkey."), null);
             else if (fallback)
                 Notify(L.T("Не вдалося перехопити клавіатуру. Скріншот — Ctrl+Shift+S або клік по значку в треї.", "Couldn't hook the keyboard. Take a screenshot with Ctrl+Shift+S or by clicking the tray icon."), null);
             else
                 Notify(L.T("Не вдалося призначити гарячі клавіші. Робіть скріншот клацанням по значку в треї.", "Couldn't register hotkeys. Take a screenshot by clicking the tray icon."), null);
+        }
+
+        void StartHookThread()
+        {
+            ManualResetEvent ready = new ManualResetEvent(false);
+            int err = 0;
+            hookThread = new Thread(delegate ()
+            {
+                hookThreadId = Native.GetCurrentThreadId();
+                IntPtr h;
+                using (System.Diagnostics.Process cur = System.Diagnostics.Process.GetCurrentProcess())
+                using (System.Diagnostics.ProcessModule mod = cur.MainModule)
+                    h = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, hookProc, Native.GetModuleHandle(mod.ModuleName), 0);
+                if (h == IntPtr.Zero) err = Marshal.GetLastWin32Error();
+                hookHandle = h;
+                ready.Set();
+                if (h == IntPtr.Zero) return;
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
+                Native.UnhookWindowsHookEx(h);
+                hookHandle = IntPtr.Zero;
+            });
+            hookThread.IsBackground = true;
+            hookThread.Priority = ThreadPriority.Highest;
+            hookThread.Name = "Snipper keyboard hook";
+            hookThread.Start();
+            ready.WaitOne(5000);
+            Log.W(hook != IntPtr.Zero ? "keyboard hook installed (own thread)" : "keyboard hook FAILED, error " + err);
         }
 
         static bool IsModifier(int vk)
@@ -3373,9 +3475,7 @@ namespace Snipper
                 {
                     if (isDown)
                     {
-                        Action<int, int> rec = Recorder;
-                        int v = vk, m = mods;
-                        ui.Post(delegate { rec(v, m); }, null);
+                        Native.PostMessage(hkHandle, HotkeyWindow.WM_APP_RECORD, new IntPtr(vk), new IntPtr(mods));
                         if ((mods & 8) != 0) SuppressStartMenu();
                     }
                     return new IntPtr(1); // while recording a key, pass nothing on
@@ -3387,7 +3487,7 @@ namespace Snipper
                     {
                         swallowUp = true;
                         if ((mods & 8) != 0) SuppressStartMenu();
-                        ui.Post(delegate { Capture(); }, null);
+                        Native.PostMessage(hkHandle, HotkeyWindow.WM_APP_CAPTURE, IntPtr.Zero, IntPtr.Zero);
                         return new IntPtr(1);
                     }
                     if (isUp && swallowUp) { swallowUp = false; return new IntPtr(1); }
@@ -3421,13 +3521,39 @@ namespace Snipper
             tray.ShowBalloonTip(3000);
         }
 
+        void ToggleAdminMode()
+        {
+            if (!Elevation.IsElevated)
+            {
+                // the elevated copy creates the task; this one steps aside
+                if (Elevation.StartElevated("--admin-on")) ExitThread();
+                else Notify(L.T("Режим адміністратора не ввімкнено: запит Windows (UAC) скасовано.", "Admin mode not enabled: the Windows (UAC) prompt was cancelled."), null);
+            }
+            else
+            {
+                Settings.AdminMode = false;
+                Elevation.DeleteTask();
+                Elevation.StartUnelevated();
+                ExitThread();
+            }
+        }
+
         void Capture()
         {
             if (active != null && !active.IsDisposed) { active.Activate(); return; }
             Thread.Sleep(150); // let menus and tooltips disappear first
-            active = new CaptureForm(this);
-            active.FormClosed += delegate { active.Dispose(); active = null; };
-            active.Show();
+            try
+            {
+                active = new CaptureForm(this);
+                active.FormClosed += delegate { active.Dispose(); active = null; };
+                active.Show();
+            }
+            catch (Exception ex)
+            {
+                Log.W("capture failed: " + ex);
+                if (active != null) { try { active.Dispose(); } catch { } active = null; }
+                Notify(L.T("Не вдалося зробити скріншот: ", "Couldn't take a screenshot: ") + ex.Message, null);
+            }
         }
 
         void OpenFolder()
@@ -3453,7 +3579,8 @@ namespace Snipper
 
         protected override void ExitThreadCore()
         {
-            if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
+            if (hookThreadId != 0) Native.PostThreadMessage(hookThreadId, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero);
+            if (hookThread != null) hookThread.Join(1000);
             Native.UnregisterHotKey(hk.Handle, 1);
             Native.UnregisterHotKey(hk.Handle, 2);
             hk.Dispose();
@@ -3463,21 +3590,223 @@ namespace Snipper
         }
     }
 
+    // Small diagnostic log: %LOCALAPPDATA%\Snipper\snipper.log
+    static class Log
+    {
+        static readonly object sync = new object();
+        public static string FilePath
+        {
+            get { return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Snipper"), "snipper.log"); }
+        }
+        public static void W(string text)
+        {
+            try
+            {
+                lock (sync)
+                {
+                    string f = FilePath;
+                    Directory.CreateDirectory(Path.GetDirectoryName(f));
+                    FileInfo fi = new FileInfo(f);
+                    if (fi.Exists && fi.Length > 512 * 1024)
+                    {
+                        string old = f + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(f, old);
+                    }
+                    File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + text + "\r\n");
+                }
+            }
+            catch { }
+        }
+    }
+
+    // Elevated ("admin") mode. Windows doesn't let a normal program see the hotkey or draw over
+    // windows of programs running as administrator (Task Manager, admin consoles, many games with
+    // anti-cheat). In admin mode Snipper runs elevated through a Task Scheduler task, so after the
+    // one-time UAC prompt it starts elevated silently.
+    static class Elevation
+    {
+        public const string TaskName = "Snipper";
+
+        public static bool IsElevated
+        {
+            get
+            {
+                try
+                {
+                    using (System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                        return new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+                catch { return false; }
+            }
+        }
+
+        static int RunHidden(string file, string args)
+        {
+            try
+            {
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(file, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
+                using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+                {
+                    if (!p.WaitForExit(15000)) return -1;
+                    return p.ExitCode;
+                }
+            }
+            catch { return -1; }
+        }
+
+        static string Schtasks
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe"); }
+        }
+
+        // the task exists and still points to this exe
+        public static bool TaskReady()
+        {
+            if (!string.Equals(Settings.AdminTaskPath, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)) return false;
+            return RunHidden(Schtasks, "/Query /TN \"" + TaskName + "\"") == 0;
+        }
+
+        public static bool RunTask()
+        {
+            return RunHidden(Schtasks, "/Run /TN \"" + TaskName + "\"") == 0;
+        }
+
+        // must be called from an elevated process
+        public static bool CreateTask()
+        {
+            string exe = Application.ExecutablePath;
+            string user;
+            using (System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent()) user = id.Name;
+            string x = System.Security.SecurityElement.Escape(exe);
+            string dir = System.Security.SecurityElement.Escape(Path.GetDirectoryName(exe));
+            string u = System.Security.SecurityElement.Escape(user);
+            string xml =
+                "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                "  <RegistrationInfo><Description>Snipper (admin mode) — starts Snipper with administrator rights without a UAC prompt.</Description></RegistrationInfo>\r\n" +
+                "  <Triggers />\r\n" +
+                "  <Principals><Principal id=\"Author\"><UserId>" + u + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
+                "  <Settings>\r\n" +
+                "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                "    <AllowHardTerminate>true</AllowHardTerminate>\r\n" +
+                "    <StartWhenAvailable>false</StartWhenAvailable>\r\n" +
+                "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n" +
+                "    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>\r\n" +
+                "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n" +
+                "    <Enabled>true</Enabled>\r\n" +
+                "    <Hidden>false</Hidden>\r\n" +
+                "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n" +
+                "    <WakeToRun>false</WakeToRun>\r\n" +
+                "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                "    <Priority>4</Priority>\r\n" +
+                "  </Settings>\r\n" +
+                "  <Actions Context=\"Author\"><Exec><Command>" + x + "</Command><Arguments>--from-task</Arguments><WorkingDirectory>" + dir + "</WorkingDirectory></Exec></Actions>\r\n" +
+                "</Task>\r\n";
+            string tmp = Path.Combine(Path.GetTempPath(), "snipper_task_" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                File.WriteAllText(tmp, xml, System.Text.Encoding.Unicode);
+                if (RunHidden(Schtasks, "/Create /TN \"" + TaskName + "\" /XML \"" + tmp + "\" /F") != 0) return false;
+                Settings.AdminTaskPath = exe;
+                return true;
+            }
+            catch { return false; }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        public static void DeleteTask()
+        {
+            RunHidden(Schtasks, "/Delete /TN \"" + TaskName + "\" /F");
+            Settings.AdminTaskPath = "";
+        }
+
+        public static bool StartElevated(string args)
+        {
+            try
+            {
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, args);
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                System.Diagnostics.Process.Start(psi);
+                return true;
+            }
+            catch { return false; } // UAC prompt cancelled
+        }
+
+        // explorer.exe hands the launch to the (non-elevated) shell
+        public static void StartUnelevated()
+        {
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + Application.ExecutablePath + "\""); } catch { }
+        }
+
+        // Open a link/file the normal way — but never as administrator (an elevated browser is a bad idea)
+        public static void Open(string target)
+        {
+            if (IsElevated) System.Diagnostics.Process.Start("explorer.exe", "\"" + target + "\"");
+            else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
+        }
+    }
+
     static class Program
     {
+        public static string StartupNote;
+
+        static bool HasArg(string[] args, string a)
+        {
+            foreach (string s in args) if (string.Equals(s, a, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         [STAThread]
         static void Main()
         {
-            bool created;
-            using (Mutex m = new Mutex(true, "Snipper_SingleInstance_7F3A", out created))
+            string[] args = Environment.GetCommandLineArgs();
+            bool adminOn = HasArg(args, "--admin-on"), fromTask = HasArg(args, "--from-task");
+            Settings.MigrateFromOldName();
+            L.En = Settings.Language == "en";
+
+            // Admin mode: a normal start (autostart, shortcut) hands over to the elevated task — no UAC prompt.
+            if (!adminOn && !fromTask && Settings.AdminMode && !Elevation.IsElevated && Elevation.TaskReady() && Elevation.RunTask())
+                return;
+
+            using (Mutex m = new Mutex(false, "Snipper_SingleInstance_7F3A"))
             {
-                if (!created) return; // already running
-                Settings.MigrateFromOldName();
-                L.En = Settings.Language == "en";
-                Native.EnableDpiAwareness();
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayApp());
+                bool owned;
+                // wait a little: when switching modes the previous copy is still closing
+                try { owned = m.WaitOne(adminOn || fromTask ? 8000 : 3000); }
+                catch (AbandonedMutexException) { owned = true; }
+                if (!owned) return; // already running
+                try
+                {
+                    if (adminOn && Elevation.IsElevated)
+                    {
+                        if (Elevation.CreateTask())
+                        {
+                            Settings.AdminMode = true;
+                            StartupNote = L.T("Режим адміністратора ввімкнено. Snipper тепер працює поверх диспетчера задач, вікон адміністратора та ігор, а запускатиметься без запиту UAC.",
+                                              "Admin mode is on. Snipper now works over Task Manager, admin windows and games, and will start without a UAC prompt.");
+                        }
+                        else
+                            StartupNote = L.T("Snipper працює від імені адміністратора, але не вдалося створити завдання в Планувальнику, тож після перезапуску режим доведеться ввімкнути знову.",
+                                              "Snipper is running as administrator, but the Task Scheduler task couldn't be created, so you'll need to turn the mode on again after a restart.");
+                    }
+                    Log.W("start v2.9.1, elevated=" + Elevation.IsElevated + ", args=" + string.Join(" ", args, 1, args.Length - 1)
+                        + ", screens=" + Screen.AllScreens.Length + ", " + Environment.OSVersion.VersionString);
+                    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                    Application.ThreadException += delegate (object o, ThreadExceptionEventArgs e) { Log.W("error: " + e.Exception); };
+                    AppDomain.CurrentDomain.UnhandledException += delegate (object o, UnhandledExceptionEventArgs e) { Log.W("FATAL: " + e.ExceptionObject); };
+                    Native.EnableDpiAwareness();
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new TrayApp());
+                }
+                finally { try { m.ReleaseMutex(); } catch { } }
             }
         }
     }
